@@ -246,8 +246,9 @@ object MinecraftScanner {
     private const val MAX_TEXT_BYTES = 512 * 1024
     private const val MAX_FLAGS = 150
     private const val MAX_HIGH = 30
-    private const val LOG_LINES = 800
-    private const val LOG_BYTES = 512 * 1024
+    /** How much of a game log is inspected: the last [LOG_BYTES] bytes, and of those the last [LOG_LINES] lines. */
+    internal const val LOG_LINES = 800
+    internal const val LOG_BYTES = 512 * 1024
     private const val RECENT_MS = 7L * 24 * 3600 * 1000
     private const val MAX_RECENT_LOGS = 4
     private const val MAX_DOWNLOAD_FLAGS = 40
@@ -488,6 +489,35 @@ object MinecraftScanner {
             )
         )
         return out
+    }
+
+    private const val PICKED_LOG_SCOPE = "selected log file"
+
+    /**
+     * A log the player picked by hand goes through the very same log rules ([scanLog]) as the latest.log found in a
+     * game folder; only where the bytes come from differs. Nothing else is inspected, and nothing is invented for
+     * checks that need a game folder.
+     */
+    internal fun scanPickedLog(log: McEntry): List<ScanFinding> {
+        val sink = McSink()
+        val ev = Evidence()
+        scanLog(log, PICKED_LOG_SCOPE, sink, ev)
+        emitCorrelation(PICKED_LOG_SCOPE, ev, sink)
+        val out = ArrayList<ScanFinding>()
+        out.addAll(sink.high)
+        out.addAll(sink.flags)
+        if (sink.overflow > 0) {
+            out.add(ScanFinding("INFO", "More Minecraft findings omitted", "${sink.overflow} further matches were left out to keep the report a reasonable size."))
+        }
+        return out
+    }
+
+    /** The analysis the normal scan runs on each game folder it finds, on one real folder (used to prove both scans agree). */
+    internal fun scanGameFolder(dir: File): List<ScanFinding> {
+        val sink = McSink()
+        val run = Run(sink, System.currentTimeMillis() + TIME_BUDGET_MS)
+        locate(FileEntry(dir), 0, MAX_FS_DEPTH, run)
+        return sink.high + sink.flags
     }
 
     /** Only the Downloads check (names, archives hiding behind any name, text files), for the deleted/download scan mode. */
@@ -798,9 +828,12 @@ object MinecraftScanner {
         }
     }
 
+    /** The lines of a log that the rules look at. Shared so the manual log scan counts exactly what the rules saw. */
+    internal fun logLines(bytes: ByteArray): List<String> = String(bytes, Charsets.UTF_8).split('\n').takeLast(LOG_LINES)
+
     private fun scanLog(log: McEntry, gamePath: String, sink: FindingSink, ev: Evidence) {
         val bytes = log.readTail(LOG_BYTES) ?: return
-        val lines = String(bytes, Charsets.UTF_8).split('\n').takeLast(LOG_LINES)
+        val lines = logLines(bytes)
         for ((i, line) in lines.withIndex()) {
             val lower = line.lowercase()
             val agentAt = line.indexOf("-javaagent:", ignoreCase = true)

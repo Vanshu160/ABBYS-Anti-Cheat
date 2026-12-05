@@ -156,6 +156,9 @@ object VerdictEngine {
             if (it.detail.contains("Analyzed 0 Java game folder(s) and 0 Bedrock")) out.add("No Minecraft game folder was found or scanned.")
             if (it.detail.contains("Stopped early")) out.add("The scan stopped early (time or folder limit).")
         }
+        if (findings.any { it.title == "Log scan coverage" }) {
+            out.add("Only the selected log file was scanned; mods, configs and other Minecraft files were not inspected.")
+        }
         out.add("Other apps' private folders and permanently deleted files cannot be read without root.")
         return out
     }

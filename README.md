@@ -8,6 +8,7 @@ Unlike traditional server-side anti-cheats, ABBYS investigates accessible Minecr
 
 - Cheat Client Signature Detection
 - Minecraft Log & Crash Report Analysis
+- Manual Log Scan: pick a `latest.log` (.log/.txt) from Downloads or a file shared on Discord, WhatsApp or Telegram; it goes through the same log rules and result screen as a normal scan (Android file picker, no extra storage permission, the file is only read and never uploaded)
 - JAR, Class & Mod Inspection
 - Suspicious File Analysis
 - Launcher Forensics
