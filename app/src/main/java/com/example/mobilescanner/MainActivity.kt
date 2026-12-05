@@ -12,6 +12,7 @@ import android.os.Environment
 import android.os.Process
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
@@ -84,6 +85,7 @@ enum class ScanStep {
     ENTER_PIN,
     GRANT_PERMISSIONS,
     HOME,
+    SELECT_LOG,
     SCANNING,
     COMPLETED
 }
@@ -120,13 +122,17 @@ fun ScannerApp() {
     var uploadStatus by remember { mutableStateOf("") }
     var permTick by remember { mutableIntStateOf(0) }
     var safTree by remember { mutableStateOf<Uri?>(null) }
+    // A log file picked by hand (content:// URI from the system file picker) and what the player sees about it.
+    var logUri by remember { mutableStateOf<Uri?>(null) }
+    var logPick by remember { mutableStateOf<LogPick?>(null) }
+    var scanProgress by remember { mutableStateOf<Float?>(null) }
 
     // Ends the session locally (it is already over, or the server said so).
     val expireSession = {
         sessions.end()
         session = null
         sessionEnded = true
-        if (currentStep == ScanStep.HOME || currentStep == ScanStep.GRANT_PERMISSIONS) currentStep = ScanStep.ENTER_PIN
+        if (currentStep == ScanStep.HOME || currentStep == ScanStep.SELECT_LOG || currentStep == ScanStep.GRANT_PERMISSIONS) currentStep = ScanStep.ENTER_PIN
     }
 
     // Re-check permissions and the session every time the player comes back from another screen or app.
@@ -160,8 +166,20 @@ fun ScannerApp() {
     val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         safTree = uri
         if (uri != null) {
+            logUri = null
             scanMode = ScanMode.MINECRAFT
             currentStep = ScanStep.SCANNING
+        }
+    }
+    // The system file picker (Storage Access Framework): Downloads, other apps' documents, no storage permission needed.
+    val logLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            logUri = uri
+            logPick = null
+            scope.launch {
+                val pick = withContext(Dispatchers.IO) { LogPicker.inspect(context, uri) }
+                if (logUri == uri) logPick = pick
+            }
         }
     }
     val storagePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permTick++ }
@@ -207,27 +225,67 @@ fun ScannerApp() {
 
             ScanStep.HOME -> HomeStep(
                 onSelectFolder = { treeLauncher.launch(androidDataHint()) },
+                onLogFile = {
+                    logUri = null
+                    logPick = null
+                    currentStep = ScanStep.SELECT_LOG
+                },
                 onAutoDetect = {
                     safTree = null
+                    logUri = null
                     scanMode = ScanMode.MINECRAFT
                     currentStep = ScanStep.SCANNING
                 },
                 onMode = { mode ->
+                    logUri = null
                     scanMode = mode
                     currentStep = ScanStep.SCANNING
                 }
             )
 
+            ScanStep.SELECT_LOG -> LogStep(
+                pick = logPick,
+                checking = logUri != null && logPick == null,
+                onPick = { logLauncher.launch(arrayOf("text/plain", "text/x-log", "application/octet-stream", "text/*")) },
+                onScan = {
+                    scanProgress = null
+                    currentStep = ScanStep.SCANNING
+                },
+                onBack = {
+                    logUri = null
+                    logPick = null
+                    currentStep = ScanStep.HOME
+                }
+            )
+
             ScanStep.SCANNING -> {
                 LaunchedEffect(Unit) {
-                    scanStatusText = when (scanMode) {
+                    scanStatusText = if (logUri != null) "Reading the selected log and checking it with the Minecraft scan rules..." else when (scanMode) {
                         ScanMode.FULL -> "Full scan: device, storage, Minecraft folders and downloads. This can take a minute..."
                         ScanMode.MINECRAFT -> "Looking inside Minecraft launcher folders, mods, configs and logs..."
                         ScanMode.DELETED -> "Checking trash, hidden folders and Downloads..."
                         ScanMode.BROWSER -> "Checking where downloaded files came from..."
                     }
                     val token = session?.token
-                    val results = withContext(Dispatchers.IO) { CheatScanner.run(context, scanMode, safTree) }
+                    val picked = logUri
+                    val results: List<ScanFinding>
+                    if (picked != null) {
+                        // Same log rules as the normal Minecraft scan; only the source of the bytes is different.
+                        scanProgress = null
+                        val outcome = withContext(Dispatchers.IO) {
+                            ManualLog.run(LogPicker.source(context, picked)) { p -> scanProgress = p }
+                        }
+                        scanProgress = null
+                        if (outcome is LogScan.Failed) {
+                            // Nothing was scanned, so no verdict and no report: say why and let the player choose again.
+                            logPick = logPick?.copy(problem = outcome.reason) ?: LogPick("selected file", -1, "", outcome.reason)
+                            currentStep = ScanStep.SELECT_LOG
+                            return@LaunchedEffect
+                        }
+                        results = (outcome as LogScan.Done).findings
+                    } else {
+                        results = withContext(Dispatchers.IO) { CheatScanner.run(context, scanMode, safTree) }
+                    }
                     scanResults = results
                     // One verdict, computed once from the evidence; the screen, the report and the admin view all use it.
                     val v = VerdictEngine.evaluate(results)
@@ -256,7 +314,12 @@ fun ScannerApp() {
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(scanStatusText, fontSize = 14.sp, color = MutedText)
                     Spacer(modifier = Modifier.height(20.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(8.dp), color = Accent)
+                    val progress = scanProgress
+                    if (progress == null) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(8.dp), color = Accent)
+                    } else {
+                        LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth().height(8.dp), color = Accent)
+                    }
                 }
             }
 
@@ -267,6 +330,9 @@ fun ScannerApp() {
                 sessionActive = session != null,
                 onNewScan = {
                     safTree = null
+                    logUri = null
+                    logPick = null
+                    scanProgress = null
                     uploadStatus = ""
                     currentStep = if (session != null) ScanStep.HOME else ScanStep.ENTER_PIN
                 }
@@ -522,7 +588,7 @@ private fun PermissionStep(
 }
 
 @Composable
-private fun HomeStep(onSelectFolder: () -> Unit, onAutoDetect: () -> Unit, onMode: (ScanMode) -> Unit) {
+private fun HomeStep(onSelectFolder: () -> Unit, onLogFile: () -> Unit, onAutoDetect: () -> Unit, onMode: (ScanMode) -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -568,6 +634,10 @@ private fun HomeStep(onSelectFolder: () -> Unit, onAutoDetect: () -> Unit, onMod
         }
 
         ActionCard(
+            "📄", GreenSoft, "Scan a Log File",
+            "Pick a latest.log from Downloads or one sent on Discord, WhatsApp or Telegram and check it with the same rules"
+        ) { onLogFile() }
+        ActionCard(
             "🚀", Accent, "Full Auto Scan",
             "Device checks, storage, Minecraft folders, trash and download sources in one go"
         ) { onMode(ScanMode.FULL) }
@@ -599,6 +669,82 @@ private fun HomeStep(onSelectFolder: () -> Unit, onAutoDetect: () -> Unit, onMod
                 Spacer(modifier = Modifier.height(2.dp))
             }
         }
+    }
+}
+
+/** Choose a log file by hand: shows what was picked and whether it can be scanned. Nothing is read or sent until Scan is tapped. */
+@Composable
+private fun LogStep(pick: LogPick?, checking: Boolean, onPick: () -> Unit, onScan: () -> Unit, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(HeroDark, RoundedCornerShape(24.dp))
+                .padding(20.dp)
+        ) {
+            Text("Scan a Log File", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "Pick a Minecraft latest.log (.log or .txt) from Downloads, or one that was sent to you on Discord, WhatsApp or " +
+                    "Telegram. It is checked with the same rules as a normal Minecraft scan.",
+                fontSize = 14.sp,
+                color = MutedText
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = onPick,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
+                Text(if (pick == null && !checking) "📄  Select Log File" else "📄  Choose Another File", color = OnAccent, fontSize = 14.sp)
+            }
+        }
+
+        InfoCard("Selected file") {
+            val statusColor = when {
+                pick == null -> MutedText
+                pick.ok -> GreenSoft
+                else -> ErrorText
+            }
+            LogInfoRow("File name", pick?.name ?: "-")
+            LogInfoRow("File size", pick?.sizeLabel ?: "-")
+            LogInfoRow("File type", pick?.type ?: "-")
+            LogInfoRow("Status", if (checking) "Checking the file..." else pick?.status ?: "No file selected", statusColor)
+        }
+
+        Button(
+            onClick = onScan,
+            enabled = pick?.ok == true && !checking,
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Accent),
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) {
+            Text("Scan", color = OnAccent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+
+        Text(
+            "The file stays on your phone: it is only read, never changed, and never uploaded. Like any scan, the findings (not the " +
+                "log) go to the admin who gave you the PIN, and a copy of the report goes to the ABYSS Discord. ABYSS only opens the " +
+                "file you pick.",
+            fontSize = 12.sp,
+            color = MutedText
+        )
+        OutlinedButton(onClick = onBack, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Text("Back")
+        }
+    }
+}
+
+@Composable
+private fun LogInfoRow(label: String, value: String, valueColor: Color = Color.Unspecified) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, fontSize = 12.sp, color = MutedText)
+        Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = valueColor)
     }
 }
 

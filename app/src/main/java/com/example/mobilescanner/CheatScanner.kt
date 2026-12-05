@@ -71,7 +71,7 @@ object CheatScanner {
     }
 
     /** The server rejects reports over 200 findings, so keep the most severe ones. */
-    private fun capFindings(all: List<ScanFinding>, max: Int = 190): List<ScanFinding> {
+    internal fun capFindings(all: List<ScanFinding>, max: Int = 190): List<ScanFinding> {
         if (all.size <= max) return all
         val order = listOf("HIGH", "WARN", "INFO", "CLEAN")
         // Findings that feed the verdict are never the ones dropped.
