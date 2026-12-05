@@ -20,7 +20,8 @@ app.use((req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 });
-app.use(express.static(path.join(__dirname, "public")));
+// The page is revalidated on every visit so a new deploy (for example a new release link) is never hidden by a cached copy.
+app.use(express.static(path.join(__dirname, "public"), { setHeaders: (res) => res.set("Cache-Control", "no-cache") }));
 
 const store = new SessionStore();
 
