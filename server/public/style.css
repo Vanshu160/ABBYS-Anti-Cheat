@@ -47,3 +47,6 @@ button.ghost { width: auto; padding: 8px 14px; background: #1e293b; color: #cbd5
 .get-app .get-line { margin: 0 0 6px; font-weight: 600; word-break: break-word; }
 .get-app a { color: #7fe9ff; }
 .get-app .muted { margin: 0; font-size: 13px; }
+
+.download-btn { display: block; text-align: center; background: #19b7e6; color: #03111f; font-weight: 700; font-size: 18px; padding: 16px 20px; border-radius: 14px; text-decoration: none; margin-bottom: 14px; }
+.download-btn:hover { background: #7fe9ff; }
